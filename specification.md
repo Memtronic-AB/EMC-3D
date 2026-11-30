@@ -1,6 +1,8 @@
 # EMC-3D Specification
 
-Write a program in Python to be executed on Windows which communicates with a remotely connected Rohde&Schwarz FPL1003. The connection is done via ethernet.
+Write a program in Python to be executed on Windows which communicates with a remotely connected Rohde&Schwarz FPL1003. The connection is done via ethernet. 
+
+The UI should be written in PySide6 and pyqtgraph.
 
 ## Front end
 
@@ -20,7 +22,7 @@ Contains "Connect to instrument", "Run pre-scan", "Run final measurement", "Run 
 
 ### Analyze
 
-TBD
+An angle slider, an all-angle envelope, a waterfall/heat-map of frequency × angle × level (the "3D" view) and a polar plot at a selected frequency.
 
 ### Status bar
 
@@ -30,11 +32,29 @@ One part shows whether the instrument is connected, one shows whether the steppe
 
 The basic functionality of the software is to perform an "EMI measurement" according to the FPL manuals at the same time as rotating the DUT. This is what "Run pre-scan" above refers to. The rotation of the table is done using the stepper motor, the antenna polarization and height is adjusted manually by the operator when instructed to do this by the software. 
 
-The spectrums with rotation, polarization and antenna height information shall be saved to file for later analysis within the software. Markers are then placed manually in the software by the operator and "Run final measurement" is executed. During this part a final measurement using Quasi-peak detectors is carried out on the frequencies selected and at the rotation which is worst-case.
+The strategy is step-and-sweep. The number of measurement angles, direction and part of table rotation angle range is setable. After one scan the operator is instructed to alter antenna polarization and height until all is measured.
+
+Peak trace is used for worst-case angle. There shall be a ±N° search before the QP measurement.
+
+The spectrums with rotation, polarization and antenna height information shall be saved to file for later analysis within the software.  
 
 ## Result window
 
-During scanning a plot containing average and peak measurement shall be shown as "peak-hold" in the result part of the window. This is also where markers are placed. When the final measurement has been carried out the Quasi-peak value shall be shown as a "star" in the same plot. The marker information shall also be compiled into a table on a different tab next to the scan window. The table shall contain Frequency, Quasi-peak value, rotation, and margin to limit line.
+During pre-scanning a plot containing average and peak measurement shall be shown as "peak-hold" in the result part of the window. At the same time the latest scan shall be shown as "non-peak-hold". 
+
+This is also where markers are placed. When the final measurement has been carried out the Quasi-peak value shall be shown as a "star" in the same plot. 
+
+## Final measurement workflow
+
+Marker placement is semi-automatic. If a square is drawn around a section, the highest peak value is selected within this square. The marker can also be dragged and stepped using arrow keys. It shall also be possible to delete a marker. 
+
+When markers have been placed, "Run final measurement" is executed. During this part a final measurement using Quasi-peak detectors is carried out on the frequencies selected, at the rotation, the antenna polarization and height which is worst-case.
+
+QP measurement shall be possible to measure all in one go or one selected only. If all are measured at once the order of markers are to be sorted to do the QP measurements by 1) antenna height, 2) polarization 3) angle. This to minimise operator involvement.
+
+A marker's contents. Frequency, the worst angle found in the pre-scan, the peak level and the QP level.
+
+The marker information shall also be compiled into a table on a different tab next to the scan window. The table shall contain Frequency, measured Quasi-peak value, rotation, and margin to limit line.
 
 ## Result analysis
 
@@ -63,14 +83,32 @@ Settings shall at least include:
 
 ## Connect to instruments
 
-Here IP addresses can be set for the instruments (FPL and RPi for stepper control). `*IDN?` queries can be sent as well.
+Here IP addresses (and port for RPi) can be set for the instruments (FPL and RPi for stepper control). `*IDN?` queries can be sent as well. Use pyvisa-py for instrument connect.
+
+## Table movement
+
+The table is controlled using a stepper motor drive board connected to a Raspberry Pi via USB. The RPi in turn can be accessed the same way as the instrument via ethernet.
+
+The protocol for the steppermotor controller can be found in 
+https://github.com/Memtronic-AB/EMC-3D.git
+
+The stepper motor drives the table with a gear ratio of 12:90. There are 6400 pulses to one motor turn. The EMC-3D application works in degree of table.
+
+The RPi TCP to serial bridge shall be a deliverable as well.
+
+Steps per revolution, microstepping and acceleration etc should be possible to change.
+There is no homing but rather a button to zero the angle.
+
+Safety of movement does not need to be addressed .
 
 ## Run table manually
-
-The table is controlled using a stepper motor drive board connected to a Raspberry Pi via USB. The RPi in turn can be accessed the same way as the instrument via ethernet. The drive board uses SCPI as protocol. The stepper motor drives the table with a gear ratio of 12:90.
 
 The window shown upon executing this menu item shall present the following:
 
 - Reset angle counter (in degrees on table)
 - Go to selected angle
 - Set rotational speed
+
+## Reporting
+CSV export, png of the plot and a pdf report
+
