@@ -6,7 +6,7 @@ The UI should be written in PySide6 and pyqtgraph.
 
 ## Front end
 
-The software shall have a menu bar at the top containing "File, Settings, Test, About", a main result part in the middle and a status bar at the bottom.
+The software shall have a menu bar at the top containing "File, Settings, Test, Analyze, About", a main result part in the middle and a status bar at the bottom.
 
 ### File
 
@@ -69,15 +69,15 @@ Settings shall at least include:
 - Transducer settings
 - Limit lines (CISPR 11/32, EN 55032, EN 55011, IEC 61326…)
 - Frequency range to test
-- Vertical scale (dBµV or dBµV/m)
+- Vertical scale (y-axis range of the plot; unit is always dBµV/m)
+- RBW per frequency band according to CISPR (e.g. 9 kHz and 120 kHz), set up as a band table (start frequency, stop frequency, RBW, VBW) that can be imported from and exported to CSV
 - VBW
-- RBW
 - Number of scans per rotational position
-- Vertical scale
 - Settling time after move before QP-detector is activated
 - Dwell time for QP-detector
 - Rotational angle steps
 - Rotational angle speed used during test
+- Other stepper motor parameters, set together with the speed: acceleration, deceleration, start speed, direction inversion and motor current (VREF)
 - Antenna polarisations to use
 - Antenna heights to use.
 
@@ -89,15 +89,14 @@ Here IP addresses (and port for RPi) can be set for the instruments (FPL and RPi
 
 The table is controlled using a stepper motor drive board connected to a Raspberry Pi via USB. The RPi in turn can be accessed the same way as the instrument via ethernet.
 
-The protocol for the steppermotor controller can be found in 
-https://github.com/Memtronic-AB/EMC-3D.git
+The protocol for the stepper motor controller (StepperBoard) is a text-based protocol, not SCPI. It is described in the StepperBoard repository (`docs/protokoll.md`, host tool `tools/stepper.py`). Over USB every line has the form `<PAYLOAD>*<CRC32>\n`, with the CRC-32 (zlib) calculated over the payload. Replies are `OK`, `ERR` or spontaneous `EVT` lines (e.g. `EVT DONE POS=<n>` when a move has finished). The commands used by EMC-3D are `EN`, `MOVE`, `MOVETO`, `STOP`, `ABORT`, `POS`, `SETPOS`, `SET`/`GET` (SPEED, ACCEL, DECEL, VSTART, DIRINV, VREF), `STATUS`, `PING` and `VER`.
 
-The stepper motor drives the table with a gear ratio of 12:90. There are 6400 pulses to one motor turn. The EMC-3D application works in degree of table.
+The stepper motor drives the table with a gear ratio of 12:90 (7.5 motor turns per table turn). There are 6400 pulses to one motor turn, which gives 48000 steps per table revolution (133.33 steps per degree of table, resolution 0.0075°). The EMC-3D application works in degrees of table and converts to and from steps. Steps per motor turn and the gear ratio shall be configurable.
 
-The RPi TCP to serial bridge shall be a deliverable as well.
+The RPi TCP to serial bridge shall be a deliverable as well. It forwards the CRC-framed lines transparently between a TCP socket and the USB serial port of the StepperBoard; the CRC framing is handled by the EMC-3D application.
 
-Steps per revolution, microstepping and acceleration etc should be possible to change.
-There is no homing but rather a button to zero the angle.
+Speed, acceleration, deceleration, start speed, direction inversion and motor current (VREF) are set together, in the settings and in the "Run table manually" window. After power-up VREF is 0 mV and the motor gets no current, so the application must send these parameters, including VREF, and `EN 1` after connecting.
+There is no homing (the `HOME` command and end stop are not used) but rather a button to zero the angle (`SETPOS 0`, only possible when the table is at rest).
 
 Safety of movement does not need to be addressed .
 
