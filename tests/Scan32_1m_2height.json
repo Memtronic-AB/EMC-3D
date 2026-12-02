@@ -1,0 +1,50 @@
+{
+  "bands": [
+    {
+      "start_hz": 30000000.0,
+      "stop_hz": 1000000000.0,
+      "rbw_hz": 120000.0,
+      "vbw_hz": 300000.0,
+      "points": 0
+    }
+  ],
+  "transducer_name": "",
+  "transducer": [],
+  "limit_name": "",
+  "limit": [],
+  "y_min": 0.0,
+  "y_max": 80.0,
+  "ref_level_dbuv": 80.0,
+  "attenuation_db": 10.0,
+  "scans_per_position": 5,
+  "settling_time_s": 0.5,
+  "qp_dwell_s": 1.0,
+  "search_range_deg": 10.0,
+  "search_step_deg": 2.5,
+  "search_dwell_s": 0.1,
+  "angle_start_deg": 0.0,
+  "angle_stop_deg": 355.0,
+  "angle_step_deg": 45.0,
+  "direction": 1,
+  "polarisations": [
+    "H",
+    "V"
+  ],
+  "heights_m": [
+    1.0,
+    1.4
+  ],
+  "speed_deg_s": 10.0,
+  "accel_deg_s2": 20.0,
+  "decel_deg_s2": 20.0,
+  "vstart_deg_s": 0.5,
+  "dir_invert": 0,
+  "vref_mv": 800,
+  "pulses_per_motor_turn": 6400,
+  "gear_motor": 12.0,
+  "gear_table": 90.0,
+  "fpl_ip": "10.104.30.198",
+  "fpl_port": 5025,
+  "rpi_ip": "127.0.0.1",
+  "rpi_port": 61475
+}

@@ -136,3 +136,38 @@ def test_fpl_falls_back_when_dbuv_is_refused(lab, fpl, settings):
     lab.fpl.unit = "WATT"
     with pytest.raises(InstrumentError):
         fpl.configure(settings)
+
+
+def test_instrument_transducer_is_used_and_not_added_twice(lab, fpl, board, settings):
+    settings.transducer_source = "instrument"
+    settings.instrument_transducer = "AF_TEST"       # +10 dB in the simulated FPL
+    settings.transducer = [[1e6, 50.0], [10e9, 50.0]]  # must be ignored in this mode
+    settings.angle_stop_deg = 40.0
+    assert fpl.transducer_catalog() == ["AF_TEST", "CABLE_X"]
+    m = Measurement(settings)
+    PreScan(settings, fpl, board, Callbacks()).run(m)
+    assert lab.fpl.trans_on and fpl.active_transducer == "AF_TEST"
+    assert not any(c.startswith(("UNIT:POW", "CALC:UNIT:POW")) and "?" not in c for c in lab.fpl.log)
+    mk = m.marker_at(44e6, 46e6)          # 38 dBuV emitter + 10 dB from the instrument
+    assert 45 < mk.peak_dbuvm < 50
+    assert m.info["transducer"] == "AF_TEST"
+
+
+def test_instrument_transducer_keep_active_and_missing(lab, fpl, settings):
+    settings.transducer_source = "instrument"
+    settings.instrument_transducer = ""
+    with pytest.raises(InstrumentError, match="No transducer is active"):
+        fpl.configure(settings)
+    lab.fpl.trans_on = True
+    fpl.configure(settings)                # keeps whatever is active
+    assert fpl.active_transducer == "AF_TEST"
+    settings.instrument_transducer = "NOPE"
+    with pytest.raises(InstrumentError, match="Could not activate"):
+        fpl.configure(settings)
+
+
+def test_software_transducer_switches_the_instrument_one_off(lab, fpl, settings):
+    lab.fpl.trans_on = True                # the situation behind the -222 error
+    settings.transducer_source = "file"
+    fpl.configure(settings)                # must not raise
+    assert not lab.fpl.trans_on and fpl.level_offset_db == 0.0

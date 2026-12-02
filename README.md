@@ -72,6 +72,10 @@ python3 rpi_bridge.py --serial /dev/ttyACM0 --port 5555
 
 ## Notes
 
-* Levels are shown in dBµV/m: the transducer factor (dB) is added to the analyser reading (dBµV).
+* Levels are shown in dBµV/m. **Transducer** (Edit settings → Limits and transducer) has three modes:
+  *CSV* (the factor is added by this software to the dBµV reading; the instrument's own transducer
+  is switched off so it is not counted twice), *instrument* (a transducer stored in the FPL is
+  selected by name, or the one already active is kept; the FPL then reports dBµV/m and the unit is
+  not touched) and *none*. *Read list from instrument* fetches the stored names.
 * Measurement files can be large (points × angles × antenna positions × 2 traces).
 * Parts of this software were drafted with the assistance of an AI tool (Claude).

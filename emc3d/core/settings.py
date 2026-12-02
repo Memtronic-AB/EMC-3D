@@ -39,6 +39,10 @@ def default_bands() -> list[Band]:
 class Settings:
     # --- measurement ---
     bands: list[Band] = field(default_factory=default_bands)
+    # "file": factors from CSV, applied by this software; "instrument": use a transducer stored in
+    # the FPL (the analyser then reports dBuV/m itself); "none": no transducer.
+    transducer_source: str = "file"
+    instrument_transducer: str = ""   # name in the FPL; empty = keep the one already active
     transducer_name: str = ""
     transducer: list[list[float]] = field(default_factory=list)  # [[f_hz, factor_db], ...]
     limit_name: str = ""
@@ -87,6 +91,13 @@ class Settings:
         n = int(math.floor((a1 - a0) / step + 1e-9)) + 1
         out = [round(a0 + i * step, 6) for i in range(n)]
         return out if self.direction >= 0 else out[::-1]
+
+    def transducer_factor(self, f_hz):
+        """Factor (dB) this software must add to the analyser reading. Zero when the transducer
+        is handled by the instrument or switched off."""
+        if self.transducer_source != "file":
+            return interp_log(f_hz, [], default=0.0)
+        return interp_log(f_hz, self.transducer, col=1, default=0.0)
 
     def frequency_range(self) -> tuple[float, float]:
         return min(b.start_hz for b in self.bands), max(b.stop_hz for b in self.bands)
@@ -146,12 +157,13 @@ class Settings:
 
 def _rows(path: str | Path) -> list[list[str]]:
     with open(path, newline="", encoding="utf-8-sig") as fh:
-        text = fh.read()
+        # lines starting with '#' are comments
+        lines = [ln for ln in fh.read().splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     try:
-        dialect = csv.Sniffer().sniff(text.splitlines()[0], delimiters=",;\t")
+        dialect = csv.Sniffer().sniff(lines[0], delimiters=",;\t")
     except (csv.Error, IndexError):
         dialect = csv.excel
-    return [r for r in csv.reader(text.splitlines(), dialect) if r and any(c.strip() for c in r)]
+    return [r for r in csv.reader(lines, dialect) if r and any(c.strip() for c in r)]
 
 
 def _num(s: str) -> float:

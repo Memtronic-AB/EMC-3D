@@ -1,0 +1,12 @@
+# EMC-3D limit line template - EXAMPLE ONLY. Check every value against the current standard.
+# Lines starting with '#' are comments. Separator: comma, semicolon or tab. Decimal mark: '.' (or ',' with ';').
+# Column 1: frequency. The unit is taken from the header (Hz, kHz, MHz or GHz); no unit = Hz.
+# Column 2: quasi-peak limit in dBuV/m (used for the margin in the marker table).
+# Column 3: average limit in dBuV/m (optional, drawn dashed; leave empty where there is none).
+# A step in the limit is written as two points close together (here at 230 MHz).
+# Values: CISPR 32 / EN 55032 class B radiated, 3 m (30-230 MHz: 40, 230-1000 MHz: 47 dBuV/m).
+frequency_MHz,qp_dBuV_per_m,avg_dBuV_per_m
+30,40,
+230,40,
+230.1,47,
+1000,47,

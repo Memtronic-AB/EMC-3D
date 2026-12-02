@@ -64,7 +64,7 @@ class _Base:
             raise Aborted()
 
     def _correct(self, f_hz, level_dbuv):
-        return level_dbuv + interp_log(f_hz, self.s.transducer, col=1, default=0.0)
+        return level_dbuv + self.s.transducer_factor(f_hz)
 
 
 class PreScan(_Base):
@@ -80,6 +80,9 @@ class PreScan(_Base):
         if self.fpl.idn:
             m.info["idn"] = self.fpl.idn
         self.fpl.configure(s)
+        m.info["transducer"] = (self.fpl.active_transducer or "instrument (name unknown)"
+                                if s.transducer_source == "instrument" else
+                                s.transducer_name if s.transducer_source == "file" else "none")
         angles = s.angles()
         positions = s.antenna_positions()
         total = len(positions) * len(angles)

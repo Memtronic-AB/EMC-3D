@@ -355,7 +355,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage(f"Settings saved to {p}", 5000)
 
     def edit_settings(self):
-        dlg = SettingsDialog(self.settings, self)
+        dlg = SettingsDialog(self.settings, self, self.fpl)
         dlg.saveRequested.connect(self._save_settings_to_file)
         if dlg.exec() == QtWidgets.QDialog.Accepted:
             self.apply_settings(dlg.result_settings)
@@ -487,6 +487,8 @@ class MainWindow(QtWidgets.QMainWindow):
         s = copy.deepcopy(self.settings)
         s.transducer, s.transducer_name, s.bands = (copy.deepcopy(m.settings.transducer),
                                                     m.settings.transducer_name, copy.deepcopy(m.settings.bands))
+        s.transducer_source = m.settings.transducer_source
+        s.instrument_transducer = m.settings.instrument_transducer
         s.limit, s.limit_name = copy.deepcopy(m.settings.limit), m.settings.limit_name
         self.board.settings = s
         self.tabs.setCurrentWidget(self.plot)

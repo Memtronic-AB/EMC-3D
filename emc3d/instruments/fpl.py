@@ -26,6 +26,7 @@ class FPL:
         self.idn = ""
         self.level_offset_db = 0.0   # add to readings to get dBuV
         self.unit_note = ""
+        self.active_transducer = ""
         self._settings: Settings | None = None
 
     @property
@@ -89,10 +90,46 @@ class FPL:
         self.write("*CLS")
         self.write("INIT:CONT OFF")
         self.write("FORM ASC")
-        self._set_unit()
+        self.unit_note = ""
+        if settings.transducer_source == "instrument":
+            self._use_instrument_transducer(settings.instrument_transducer)
+        else:
+            # The software applies (or omits) the transducer, so the instrument's own must be off,
+            # otherwise it would be counted twice.
+            self.write("CORR:TRAN:STAT OFF")
+            self.errors()
+            self.active_transducer = ""
+            self._set_unit()
         self.write(f"INP:ATT {settings.attenuation_db:g}")
         self.write(f"DISP:TRAC:Y:RLEV {settings.ref_level_dbuv - self.level_offset_db:g}")
         self.check("configuration")
+
+    def transducer_catalog(self) -> list[str]:
+        """Names of the transducer factors stored in the instrument."""
+        resp = self.query("CORR:TRAN:CAT?", 10)
+        names = [p.strip().strip("'\"").strip() for p in resp.split(",")]
+        self.check("transducer catalogue")
+        return [n for n in names if n]
+
+    def _use_instrument_transducer(self, name: str) -> None:
+        """Let the FPL apply its own transducer; it then reports dBuV/m, so the level unit is not
+        touched (the instrument refuses a unit change while a transducer is active)."""
+        self.level_offset_db = 0.0
+        if name:
+            self.write(f"CORR:TRAN:SEL '{name}'")
+            self.write("CORR:TRAN:STAT ON")
+            errs = self.errors()
+            if errs:
+                raise InstrumentError(f"Could not activate the transducer '{name}' in the FPL: "
+                                      f"{'; '.join(errs)}")
+        if self.query("CORR:TRAN:STAT?", 5).strip() not in ("1", "ON"):
+            raise InstrumentError("No transducer is active in the FPL. Activate one on the instrument "
+                                  "or enter its name in Edit settings.")
+        try:
+            self.active_transducer = self.query("CORR:TRAN:SEL?", 5).strip().strip("'\"")
+        except InstrumentError:
+            self.active_transducer = name
+        self.unit_note = f"Using transducer '{self.active_transducer}' stored in the FPL."
 
     def _set_unit(self) -> None:
         """Select dBuV. If the instrument refuses (e.g. an active transducer with another unit, or

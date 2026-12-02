@@ -187,6 +187,9 @@ class SimFPL:
                   "vbw": 300e3, "points": 1001, "time": 0.01, "det1": "POS", "det2": "AVER"}
         self.reject_dbuv = False   # simulate an instrument that refuses UNIT:POW DBUV (reports dBm)
         self.unit = "DBUV"
+        self.transducers = {"AF_TEST": 10.0, "CABLE_X": 3.0}   # name -> factor (dB)
+        self.trans_name = "AF_TEST"
+        self.trans_on = False
         self.errors: list[str] = []
         self.log: list[str] = []
         self.traces: dict[int, np.ndarray] = {1: np.zeros(1), 2: np.zeros(1)}
@@ -213,8 +216,24 @@ class SimFPL:
                 return "1"
             if head == "SYST:ERR?":
                 return self.errors.pop(0) if self.errors else '0,"No error"'
+            if head == "CORR:TRAN:CAT?":
+                return ",".join(f"'{n}'" for n in self.transducers)
+            if head == "CORR:TRAN:SEL":
+                name = arg.strip("'\"")
+                if name not in self.transducers:
+                    self.errors.append(f'-200,"Execution error;{cmd}"')
+                else:
+                    self.trans_name = name
+                return None
+            if head == "CORR:TRAN:SEL?":
+                return f"'{self.trans_name}'"
+            if head == "CORR:TRAN:STAT":
+                self.trans_on = arg.upper() in ("ON", "1")
+                return None
+            if head == "CORR:TRAN:STAT?":
+                return "1" if self.trans_on else "0"
             if head in ("CALC:UNIT:POW", "UNIT:POW"):
-                if arg.upper() == "DBUV" and self.reject_dbuv:
+                if arg.upper() == "DBUV" and (self.reject_dbuv or self.trans_on):
                     self.errors.append(f'-222,"Data out of range;{cmd}"')
                 else:
                     self.unit = arg.upper()
@@ -257,6 +276,9 @@ class SimFPL:
         self._sweep_dbuv()
         if self.unit == "DBM":
             self.traces = {k: v - 107.0 for k, v in self.traces.items()}
+        if self.trans_on:   # the instrument adds its factor and then reports dBuV/m
+            f = self.transducers[self.trans_name]
+            self.traces = {k: v + f for k, v in self.traces.items()}
 
     def _sweep_dbuv(self) -> None:
         s, w = self.s, self.world
