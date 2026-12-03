@@ -22,25 +22,76 @@ COL_QP = "#9467bd"
 Y_LABEL = "Level (dBµV/m)"
 
 
+def _nice(x: float) -> float:
+    """Smallest 1-2-5 x 10^k that is >= x."""
+    e = 10.0 ** math.floor(math.log10(x))
+    for m in (1, 2, 5, 10):
+        if m * e >= x * (1 - 1e-9):
+            return m * e
+    return 10 * e
+
+
 class LogMHzAxis(pg.AxisItem):
-    """Axis whose values are log10(MHz): ticks at 1-2-3-5 x 10^n MHz."""
+    """Axis whose values are log10(MHz).
+
+    Wide views (more than a factor 4) get a grid line at every 1..9 x 10^n MHz. When zoomed in
+    the lines follow a linear 1-2-5 spacing instead (..., 80, 90, 100, 110, 120, ...), finer the
+    more you zoom, so there are always about 10-20 vertical lines.
+    """
 
     def tickValues(self, minVal, maxVal, size):
-        ticks = []
-        for dec in range(math.floor(minVal) - 1, math.ceil(maxVal) + 1):
-            for m in (1, 2, 3, 5):
-                v = math.log10(m * 10.0 ** dec)
-                if minVal <= v <= maxVal:
-                    ticks.append(v)
-        return [(1.0, ticks)]
+        lo, hi = 10.0 ** minVal, 10.0 ** maxVal
+        if hi / lo > 4:
+            major, minor = [], []
+            for dec in range(math.floor(minVal) - 1, math.ceil(maxVal) + 1):
+                for m in range(1, 10):
+                    v = math.log10(m * 10.0 ** dec)
+                    if minVal <= v <= maxVal:
+                        (major if m in (1, 2, 3, 5) else minor).append(v)
+            return [(1.0, major), (0.5, minor)]
+
+        def multiples(step):
+            out, k = [], math.ceil(lo / step - 1e-9)
+            while k * step <= hi * (1 + 1e-9) and len(out) < 400:
+                out.append(math.log10(k * step))
+                k += 1
+            return out
+
+        span = hi - lo
+        major = multiples(_nice(span / 8))
+        have = {round(v, 9) for v in major}
+        minor = [v for v in multiples(_nice(span / 20)) if round(v, 9) not in have]
+        return [(1.0, major), (0.5, minor)]
 
     def tickStrings(self, values, scale, spacing):
-        return [f"{10 ** v:g}" for v in values]
+        return [f"{10 ** v:.6g}" for v in values]
+
+
+class ConstrainedViewBox(pg.ViewBox):
+    """Zoom in one direction only: hold Shift for frequency (x) only, Ctrl for level (y) only.
+    Applies to the mouse wheel and to right-button drag zoom."""
+
+    @staticmethod
+    def _axis_for(ev):
+        mods = ev.modifiers()
+        if mods & Qt.ShiftModifier:
+            return 0
+        if mods & Qt.ControlModifier:
+            return 1
+        return None
+
+    def wheelEvent(self, ev, axis=None):
+        super().wheelEvent(ev, self._axis_for(ev) if axis is None else axis)
+
+    def mouseDragEvent(self, ev, axis=None):
+        if axis is None and ev.button() in (Qt.RightButton, Qt.MiddleButton):
+            axis = self._axis_for(ev)
+        super().mouseDragEvent(ev, axis)
 
 
 def make_plot_widget(vb=None, log_x=True) -> pg.PlotWidget:
     axes = {"bottom": LogMHzAxis(orientation="bottom")} if log_x else None
-    w = pg.PlotWidget(viewBox=vb, axisItems=axes)
+    w = pg.PlotWidget(viewBox=vb or ConstrainedViewBox(), axisItems=axes)
     pi = w.getPlotItem()
     pi.showGrid(x=True, y=True, alpha=0.3)
     pi.setLabel("bottom", "Frequency (MHz)")
@@ -64,7 +115,7 @@ def limit_curves(settings: Settings, plot_item) -> None:
         plot_item.plot(f[ok], avg[ok], pen=pg.mkPen("k", width=1.5, style=Qt.DashLine), name="AV limit")
 
 
-class MarkerViewBox(pg.ViewBox):
+class MarkerViewBox(ConstrainedViewBox):
     rectSelected = Signal(float, float, float, float)   # x0, x1 (log10 MHz), y0, y1 (dBuV/m)
     markerDragged = Signal(int, float, bool)            # index, x (log10 MHz), finished
     markerClicked = Signal(object)                      # index or None
@@ -121,6 +172,7 @@ class ScanPlot(QtWidgets.QWidget):
         self.measurement: Measurement | None = None
         self.settings = Settings()
         self.selected: int | None = None
+        self.locked = False   # set while a measurement runs: markers cannot be edited
         self._labels: list[pg.TextItem] = []
 
         bar = QtWidgets.QHBoxLayout()
@@ -137,7 +189,7 @@ class ScanPlot(QtWidgets.QWidget):
         bar.addSpacing(16)
         bar.addWidget(self.mode_btn)
         bar.addStretch(1)
-        bar.addWidget(QtWidgets.QLabel("Click a marker to select it; drag or use ←/→ to move, Del to delete."))
+        bar.addWidget(QtWidgets.QLabel("Wheel zooms (Shift: frequency only, Ctrl: level only). Click a marker to select it; drag or ←/→ to move, Del to delete."))
         bar.addWidget(self.del_btn)
 
         self.vb = MarkerViewBox()
@@ -289,7 +341,7 @@ class ScanPlot(QtWidgets.QWidget):
         self.select(idx)
 
     def _rect(self, x0, x1, y0, y1) -> None:
-        if not self.measurement:
+        if not self.measurement or self.locked:
             return
         mk = self.measurement.marker_at(10 ** x0 * 1e6, 10 ** x1 * 1e6, self.view_set(), (y0, y1))
         if mk is None:
@@ -313,7 +365,7 @@ class ScanPlot(QtWidgets.QWidget):
             m.markers[idx] = new
 
     def _drag(self, idx: int, x: float, finished: bool) -> None:
-        if not self.measurement or idx >= len(self.measurement.markers):
+        if self.locked or not self.measurement or idx >= len(self.measurement.markers):
             return
         self._replace_at_bin(idx, 10 ** x * 1e6)
         self.selected = idx
@@ -322,15 +374,28 @@ class ScanPlot(QtWidgets.QWidget):
             self.markersChanged.emit()
             self.selectionChanged.emit(idx)
 
+    def delete_marker(self, idx: int) -> bool:
+        """Remove marker idx from the measurement and from the plot. Returns True if removed."""
+        if self.locked or not self.measurement or not 0 <= idx < len(self.measurement.markers):
+            return False
+        del self.measurement.markers[idx]
+        if self.selected is not None:
+            if self.selected == idx:
+                self.selected = None
+            elif self.selected > idx:
+                self.selected -= 1
+        self._draw_markers()
+        self.markersChanged.emit()
+        self.selectionChanged.emit(self.selected)
+        return True
+
     def delete_selected(self) -> None:
-        if self.measurement and self.selected is not None and self.selected < len(self.measurement.markers):
-            del self.measurement.markers[self.selected]
-            self.selected = None
-            self.markersChanged.emit()
-            self.select(None)
+        if self.selected is not None:
+            self.delete_marker(self.selected)
 
     def keyPressEvent(self, ev) -> None:
-        if self.measurement and self.selected is not None and self.selected < len(self.measurement.markers):
+        if (not self.locked and self.measurement and self.selected is not None
+                and self.selected < len(self.measurement.markers)):
             step = 10 if ev.modifiers() & Qt.ShiftModifier else 1
             ref = self.view_set() or (self.measurement.sets[0] if self.measurement.sets else None)
             if ev.key() in (Qt.Key_Left, Qt.Key_Right) and ref is not None:

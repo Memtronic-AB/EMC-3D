@@ -36,6 +36,14 @@ worst-case angle). The same simulators run standalone with `python -m emc3d.sim`
    (PNG) and a PDF report. **Analyze** shows the angle slider, envelope, frequency × angle heat map
    and polar plot. Saved measurements can be analysed without any instrument connected.
 
+Markers can also be removed in the *Markers* tab (select a row, then the button, the Delete key or
+right-click); the plot follows. In the **Polar plot** choose the frequency with the slider (logarithmic),
+the spin box or *Jump to marker*; the mouse wheel zooms the radial scale at the pointer, or set
+centre/edge levels directly (*Fit to data*, *Reset scale*). Hovering over the **Heat map** shows
+frequency, angle and level. In the frequency plots the wheel (and right-button drag) zooms both axes;
+hold **Shift** to zoom frequency only and **Ctrl** to zoom level only. The frequency axis gets finer
+grid lines the more you zoom (…, 80, 90, 100, 110, 120 MHz, …).
+
 Esc or the Abort button stops a running measurement; data collected so far is kept.
 
 ## Raspberry Pi bridge
@@ -72,10 +80,13 @@ python3 rpi_bridge.py --serial /dev/ttyACM0 --port 5555
 
 ## Notes
 
-* Levels are shown in dBµV/m. **Transducer** (Edit settings → Limits and transducer) has three modes:
-  *CSV* (the factor is added by this software to the dBµV reading; the instrument's own transducer
-  is switched off so it is not counted twice), *instrument* (a transducer stored in the FPL is
-  selected by name, or the one already active is kept; the FPL then reports dBµV/m and the unit is
-  not touched) and *none*. *Read list from instrument* fetches the stored names.
+* Levels are shown in dBµV/m. **Transducers** (Edit settings → Limits and transducer): any number
+  can be active at once and their factors (dB) are added, e.g. antenna + cable + preamp. *File*
+  transducers come from a CSV and are added by this software; give one a frequency range to use
+  different antennas in different bands (see `examples/transducer_*_EXAMPLE.csv`). One transducer
+  stored in the FPL can be used as well (choose it by name, or leave the name empty to keep the active
+  one): the FPL applies it and then reports dBµV/m itself, and the software adds the file transducers
+  on top. Without an FPL transducer the instrument's own is switched off so nothing is counted twice.
+  The total of the file transducers is previewed in the dialog. Older settings files are converted.
 * Measurement files can be large (points × angles × antenna positions × 2 traces).
 * Parts of this software were drafted with the assistance of an AI tool (Claude).

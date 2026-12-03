@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from emc3d.core.models import Marker, Measurement
+from emc3d.core.settings import Transducer
 from emc3d.engine import Aborted, Callbacks, FinalMeasurement, PreScan
 from emc3d.instruments.link import InstrumentError
 from emc3d.instruments.stepper import StepperError, frame, unframe
@@ -74,7 +75,7 @@ def test_prescan_finds_emitters(lab, fpl, board, settings):
 
 
 def test_transducer_is_applied(lab, fpl, board, settings):
-    settings.transducer = [[1e6, 10.0], [10e9, 10.0]]
+    settings.transducers = [Transducer("AF", "file", [[1e6, 10.0], [10e9, 10.0]])]
     settings.angle_stop_deg = 40.0
     m = Measurement(settings)
     PreScan(settings, fpl, board, Callbacks()).run(m)
@@ -139,9 +140,7 @@ def test_fpl_falls_back_when_dbuv_is_refused(lab, fpl, settings):
 
 
 def test_instrument_transducer_is_used_and_not_added_twice(lab, fpl, board, settings):
-    settings.transducer_source = "instrument"
-    settings.instrument_transducer = "AF_TEST"       # +10 dB in the simulated FPL
-    settings.transducer = [[1e6, 50.0], [10e9, 50.0]]  # must be ignored in this mode
+    settings.transducers = [Transducer("AF_TEST", "instrument")]   # +10 dB in the simulated FPL
     settings.angle_stop_deg = 40.0
     assert fpl.transducer_catalog() == ["AF_TEST", "CABLE_X"]
     m = Measurement(settings)
@@ -154,20 +153,70 @@ def test_instrument_transducer_is_used_and_not_added_twice(lab, fpl, board, sett
 
 
 def test_instrument_transducer_keep_active_and_missing(lab, fpl, settings):
-    settings.transducer_source = "instrument"
-    settings.instrument_transducer = ""
+    settings.transducers = [Transducer("", "instrument")]
     with pytest.raises(InstrumentError, match="No transducer is active"):
         fpl.configure(settings)
     lab.fpl.trans_on = True
     fpl.configure(settings)                # keeps whatever is active
     assert fpl.active_transducer == "AF_TEST"
-    settings.instrument_transducer = "NOPE"
+    settings.transducers = [Transducer("NOPE", "instrument")]
     with pytest.raises(InstrumentError, match="Could not activate"):
         fpl.configure(settings)
 
 
 def test_software_transducer_switches_the_instrument_one_off(lab, fpl, settings):
     lab.fpl.trans_on = True                # the situation behind the -222 error
-    settings.transducer_source = "file"
+    settings.transducers = [Transducer("Cable", "file", [[1e6, 2.0], [10e9, 2.0]])]
     fpl.configure(settings)                # must not raise
     assert not lab.fpl.trans_on and fpl.level_offset_db == 0.0
+
+
+def test_several_transducers_are_summed_with_frequency_ranges():
+    from emc3d.core.settings import Settings
+    s = Settings(transducers=[
+        Transducer("Biconical", "file", [[30e6, 10.0], [200e6, 10.0]], 30e6, 200e6),
+        Transducer("Logper", "file", [[200e6, 20.0], [1e9, 20.0]], 200e6, 1e9),
+        Transducer("Cable", "file", [[1e6, 2.0], [10e9, 2.0]]),
+        Transducer("Off", "file", [[1e6, 99.0], [10e9, 99.0]], enabled=False),
+        Transducer("Preamp", "instrument"),            # applied by the FPL, not by the software
+    ])
+    assert s.transducer_factor(100e6) == pytest.approx(12.0)
+    assert s.transducer_factor(500e6) == pytest.approx(22.0)
+    assert s.transducer_factor(20e6) == pytest.approx(2.0)      # only the cable below the biconical range
+    f = np.array([100e6, 500e6])
+    assert s.transducer_factor(f) == pytest.approx([12.0, 22.0])
+    assert s.transducer_factor(np.array([1e6, 2e6])) == pytest.approx([2.0, 2.0])
+    assert s.transducer_names("AF_REAL") == "Biconical, Logper, Cable, AF_REAL"
+
+
+def test_software_and_instrument_transducers_combine(lab, fpl, board, settings):
+    settings.transducers = [Transducer("AF_TEST", "instrument"),                     # +10 dB in the FPL
+                            Transducer("Cable", "file", [[1e6, 3.0], [10e9, 3.0]])]  # +3 dB in the software
+    settings.angle_stop_deg = 40.0
+    m = Measurement(settings)
+    PreScan(settings, fpl, board, Callbacks()).run(m)
+    mk = m.marker_at(44e6, 46e6)           # 38 dBuV emitter + 10 + 3 dB
+    assert 48 < mk.peak_dbuvm < 53
+    assert m.info["transducer"] == "AF_TEST, Cable"
+
+
+def test_transducer_validation():
+    from emc3d.core.settings import Settings
+    s = Settings(transducers=[Transducer("A", "instrument"), Transducer("B", "instrument"),
+                              Transducer("C", "file"), Transducer("D", "file", [[1e6, 1.0]], 5e6, 2e6)])
+    errs = " ".join(s.validate())
+    assert "Only one transducer" in errs and "'C' has no data" in errs and "'D'" in errs
+
+
+def test_old_settings_files_are_migrated():
+    from emc3d.core.settings import Settings
+    old = Settings().to_dict()
+    old.pop("transducers")
+    old.update(transducer_source="file", transducer_name="Old AF", transducer=[[30e6, 5.0], [1e9, 9.0]])
+    s = Settings.from_dict(old)
+    assert [t.name for t in s.transducers] == ["Old AF"] and s.transducers[0].points[1] == [1e9, 9.0]
+    old.update(transducer_source="instrument", instrument_transducer="AF1")
+    t = Settings.from_dict(old).transducers[0]
+    assert (t.source, t.name) == ("instrument", "AF1")
+    old.update(transducer_source="none")
+    assert Settings.from_dict(old).transducers == []

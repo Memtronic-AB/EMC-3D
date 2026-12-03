@@ -25,6 +25,16 @@ SET_FILTER = "EMC-3D settings (*.json)"
 MAX_RECENT = 8
 
 
+class MarkerTable(QtWidgets.QTableWidget):
+    deleteRequested = QtCore.Signal(int)
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.currentRow() >= 0:
+            self.deleteRequested.emit(self.currentRow())
+            return
+        super().keyPressEvent(ev)
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -56,16 +66,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot = ScanPlot()
         self.plot.markersChanged.connect(self._markers_changed)
         self.plot.selectionChanged.connect(self._plot_selected)
-        self.table = QtWidgets.QTableWidget(0, 0)
+        self.table = MarkerTable(0, 0)
+        self.table.deleteRequested.connect(self.delete_marker_row)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._table_menu)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.itemSelectionChanged.connect(self._table_selected)
         self.analysis = AnalysisWidget()
         self.tabs.addTab(self.plot, "Scan")
-        self.tabs.addTab(self.table, "Markers")
+        page = QtWidgets.QWidget()
+        pl = QtWidgets.QVBoxLayout(page)
+        pl.setContentsMargins(4, 4, 4, 4)
+        bar = QtWidgets.QHBoxLayout()
+        self.del_row_btn = QtWidgets.QPushButton("Delete selected marker")
+        self.del_row_btn.clicked.connect(lambda: self.delete_marker_row(self.table.currentRow()))
+        bar.addWidget(self.del_row_btn)
+        bar.addWidget(QtWidgets.QLabel("Select a row, then click the button, press Delete or right-click."))
+        bar.addStretch(1)
+        pl.addLayout(bar)
+        pl.addWidget(self.table, 1)
+        self.tabs.addTab(page, "Markers")
         self.tabs.addTab(self.analysis, "Analysis")
         self.setCentralWidget(self.tabs)
+        self.tabs.currentChanged.connect(
+            lambda i: self.analysis.refresh_markers() if self.tabs.widget(i) is self.analysis else None)
 
     def _act(self, menu, text, slot, shortcut=None):
         a = QtGui.QAction(text, self)
@@ -183,6 +209,22 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.plot.selected is not None and self.plot.selected < len(rows):
             self.table.selectRow(self.plot.selected)
         self._sync = False
+
+    def _table_menu(self, pos):
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        self.table.selectRow(row)
+        menu = QtWidgets.QMenu(self)
+        menu.addAction(f"Delete marker {row + 1}", lambda: self.delete_marker_row(row))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def delete_marker_row(self, row: int):
+        """Delete a marker chosen in the table; the plot is updated through ScanPlot."""
+        if self.job:
+            self.statusBar().showMessage("Markers cannot be changed while a measurement is running.", 5000)
+            return
+        self.plot.delete_marker(row)
 
     def _markers_changed(self):
         self.dirty = True
@@ -400,6 +442,7 @@ class MainWindow(QtWidgets.QMainWindow):
         j.finished_job.connect(self._job_finished)
         for a in self.test_actions:
             a.setEnabled(False)
+        self.plot.locked = True
         self.abort_action.setEnabled(True)
         self.abort_btn.setEnabled(True)
         j.start()
@@ -425,6 +468,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _job_finished(self, err, aborted):
         for a in self.test_actions:
             a.setEnabled(True)
+        self.plot.locked = False
         self.abort_action.setEnabled(False)
         self.abort_btn.setEnabled(False)
         self.job.deleteLater()
@@ -485,10 +529,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         # QP settings come from the current settings; transducer and bands stay as measured.
         s = copy.deepcopy(self.settings)
-        s.transducer, s.transducer_name, s.bands = (copy.deepcopy(m.settings.transducer),
-                                                    m.settings.transducer_name, copy.deepcopy(m.settings.bands))
-        s.transducer_source = m.settings.transducer_source
-        s.instrument_transducer = m.settings.instrument_transducer
+        s.transducers = copy.deepcopy(m.settings.transducers)
+        s.bands = copy.deepcopy(m.settings.bands)
         s.limit, s.limit_name = copy.deepcopy(m.settings.limit), m.settings.limit_name
         self.board.settings = s
         self.tabs.setCurrentWidget(self.plot)

@@ -91,10 +91,11 @@ class FPL:
         self.write("INIT:CONT OFF")
         self.write("FORM ASC")
         self.unit_note = ""
-        if settings.transducer_source == "instrument":
-            self._use_instrument_transducer(settings.instrument_transducer)
+        inst = settings.instrument_transducer()
+        if inst is not None:
+            self._use_instrument_transducer(inst.name)
         else:
-            # The software applies (or omits) the transducer, so the instrument's own must be off,
+            # Only the software applies transducers, so the instrument's own must be off,
             # otherwise it would be counted twice.
             self.write("CORR:TRAN:STAT OFF")
             self.errors()

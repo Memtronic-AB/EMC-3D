@@ -80,9 +80,7 @@ class PreScan(_Base):
         if self.fpl.idn:
             m.info["idn"] = self.fpl.idn
         self.fpl.configure(s)
-        m.info["transducer"] = (self.fpl.active_transducer or "instrument (name unknown)"
-                                if s.transducer_source == "instrument" else
-                                s.transducer_name if s.transducer_source == "file" else "none")
+        m.info["transducer"] = s.transducer_names(self.fpl.active_transducer)
         angles = s.angles()
         positions = s.antenna_positions()
         total = len(positions) * len(angles)

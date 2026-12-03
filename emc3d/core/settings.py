@@ -31,6 +31,33 @@ class Band:
         return self.start_hz <= f_hz <= self.stop_hz
 
 
+@dataclass
+class Transducer:
+    """One correction factor. Several can be active at once; their factors (dB) are summed.
+
+    source "file":       factors from a CSV table, added by this software.
+    source "instrument": a transducer stored in the FPL, applied by the analyser itself (at most
+                         one; an empty name keeps the one already active on the instrument).
+    The frequency range limits where a file transducer applies (0 = unlimited), e.g. one antenna
+    for 30-200 MHz and another for 200-1000 MHz, plus a cable that applies everywhere.
+    """
+    name: str = ""
+    source: str = "file"
+    points: list = field(default_factory=list)   # [[f_hz, factor_db], ...]
+    f_start_hz: float = 0.0
+    f_stop_hz: float = 0.0
+    enabled: bool = True
+
+    def factor(self, f_hz):
+        """Factor in dB at f_hz (ndarray or float); 0 outside the frequency range."""
+        f = np.asarray(f_hz, dtype=float)
+        val = np.asarray(interp_log(f, self.points, col=1, default=0.0), dtype=float)
+        lo = self.f_start_hz if self.f_start_hz > 0 else -np.inf
+        hi = self.f_stop_hz if self.f_stop_hz > 0 else np.inf
+        out = np.where((f >= lo) & (f <= hi), val, 0.0)
+        return out if f.ndim else float(out)
+
+
 def default_bands() -> list[Band]:
     return [Band(30e6, 1e9, 120e3, 300e3)]
 
@@ -39,12 +66,7 @@ def default_bands() -> list[Band]:
 class Settings:
     # --- measurement ---
     bands: list[Band] = field(default_factory=default_bands)
-    # "file": factors from CSV, applied by this software; "instrument": use a transducer stored in
-    # the FPL (the analyser then reports dBuV/m itself); "none": no transducer.
-    transducer_source: str = "file"
-    instrument_transducer: str = ""   # name in the FPL; empty = keep the one already active
-    transducer_name: str = ""
-    transducer: list[list[float]] = field(default_factory=list)  # [[f_hz, factor_db], ...]
+    transducers: list[Transducer] = field(default_factory=list)
     limit_name: str = ""
     limit: list[list[float]] = field(default_factory=list)  # [[f_hz, qp, avg or NaN], ...] dBuV/m
     y_min: float = 0.0   # dBuV/m, plot axis
@@ -93,11 +115,24 @@ class Settings:
         return out if self.direction >= 0 else out[::-1]
 
     def transducer_factor(self, f_hz):
-        """Factor (dB) this software must add to the analyser reading. Zero when the transducer
-        is handled by the instrument or switched off."""
-        if self.transducer_source != "file":
-            return interp_log(f_hz, [], default=0.0)
-        return interp_log(f_hz, self.transducer, col=1, default=0.0)
+        """Total factor (dB) this software must add to the analyser reading: the sum of all enabled
+        file transducers. The instrument's own transducer is not included."""
+        total = 0.0
+        for t in self.transducers:
+            if t.enabled and t.source == "file":
+                total = total + t.factor(f_hz)
+        if np.ndim(f_hz) and np.ndim(total) == 0:
+            total = np.zeros(np.shape(f_hz))
+        return total
+
+    def instrument_transducer(self) -> Transducer | None:
+        """The enabled transducer that the FPL itself applies, if any."""
+        return next((t for t in self.transducers if t.enabled and t.source == "instrument"), None)
+
+    def transducer_names(self, active_instrument: str = "") -> str:
+        names = [(active_instrument or t.name or "instrument") if t.source == "instrument" else t.name
+                 for t in self.transducers if t.enabled]
+        return ", ".join(names) if names else "none"
 
     def frequency_range(self) -> tuple[float, float]:
         return min(b.start_hz for b in self.bands), max(b.stop_hz for b in self.bands)
@@ -127,6 +162,13 @@ class Settings:
             errs.append("Select at least one polarisation and one antenna height.")
         if self.scans_per_position < 1:
             errs.append("Number of scans per position must be >= 1.")
+        if sum(1 for t in self.transducers if t.enabled and t.source == "instrument") > 1:
+            errs.append("Only one transducer stored in the instrument can be used at a time.")
+        for t in self.transducers:
+            if t.enabled and t.source == "file" and not t.points:
+                errs.append(f"Transducer '{t.name}' has no data. Import a CSV file or disable it.")
+            if t.f_start_hz and t.f_stop_hz and t.f_stop_hz <= t.f_start_hz:
+                errs.append(f"Transducer '{t.name}': the stop frequency must be above the start frequency.")
         return errs
 
     # ----- serialisation -----
@@ -137,12 +179,19 @@ class Settings:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
+        d = dict(d)
+        legacy = {k: d.pop(k) for k in ("transducer_source", "instrument_transducer",
+                                        "transducer_name", "transducer") if k in d}
+        if legacy and "transducers" not in d:   # files from before the transducer list existed
+            d["transducers"] = _legacy_transducers(legacy)
         known = {f.name for f in fields(cls)}
         kw = {k: v for k, v in d.items() if k in known}
         s = cls(**kw)
         s.bands = [b if isinstance(b, Band) else Band(**b) for b in kw.get("bands", default_bands())]
         s.limit = [[float(f), float(q), float("nan") if a is None else float(a)] for f, q, a in s.limit]
-        s.transducer = [[float(f), float(x)] for f, x in s.transducer]
+        s.transducers = [t if isinstance(t, Transducer) else Transducer(**t) for t in s.transducers]
+        for t in s.transducers:
+            t.points = [[float(f), float(x)] for f, x in t.points]
         return s
 
     def save(self, path: str | Path) -> None:
@@ -151,6 +200,16 @@ class Settings:
     @classmethod
     def load(cls, path: str | Path) -> "Settings":
         return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def _legacy_transducers(legacy: dict) -> list[dict]:
+    src = legacy.get("transducer_source", "file")
+    if src == "instrument":
+        return [{"name": legacy.get("instrument_transducer", ""), "source": "instrument"}]
+    if src == "file" and legacy.get("transducer"):
+        return [{"name": legacy.get("transducer_name") or "Transducer", "source": "file",
+                 "points": legacy["transducer"]}]
+    return []
 
 
 # ----- CSV helpers -----

@@ -7,7 +7,8 @@ from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
 from ..core.settings import (Band, Settings, export_bands_csv, import_bands_csv,
-                             import_limit_csv, import_transducer_csv)
+                             import_limit_csv)
+from .transducers import TransducerEditor
 from .workers import CallThread
 
 
@@ -50,7 +51,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setWindowTitle("Edit settings")
         self.resize(760, 640)
         self._limit = copy.deepcopy(settings.limit)
-        self._transducer = copy.deepcopy(settings.transducer)
         self._base = settings
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._tab_measurement(), "Measurement")
@@ -119,8 +119,6 @@ class SettingsDialog(QtWidgets.QDialog):
         lay = QtWidgets.QVBoxLayout(w)
         self.limit_name = QtWidgets.QLineEdit()
         self.limit_info = QtWidgets.QLabel()
-        self.trans_name = QtWidgets.QLineEdit()
-        self.trans_info = QtWidgets.QLabel()
         g1 = QtWidgets.QGroupBox("Limit line (CISPR 11/32, EN 55032, EN 55011, IEC 61326 …)")
         f1 = QtWidgets.QFormLayout(g1)
         f1.addRow("Name:", self.limit_name)
@@ -136,45 +134,10 @@ class SettingsDialog(QtWidgets.QDialog):
         f1.addRow(r1)
         f1.addRow(QtWidgets.QLabel("CSV columns: frequency, QP limit [, average limit] in dBµV/m. "
                                    "A unit in the header (Hz/kHz/MHz/GHz) is honoured."))
-        g2 = QtWidgets.QGroupBox("Transducer (antenna factor + cable loss − preamp gain)")
-        f2 = QtWidgets.QFormLayout(g2)
-        self.rb_file = QtWidgets.QRadioButton("From a CSV file (the factor is added by this software)")
-        self.rb_inst = QtWidgets.QRadioButton("Use a transducer stored in the instrument (the FPL applies it)")
-        self.rb_none = QtWidgets.QRadioButton("No transducer (readings are used as they are)")
-        for rb in (self.rb_file, self.rb_inst, self.rb_none):
-            rb.toggled.connect(self._trans_mode_changed)
-            f2.addRow(rb)
-        self.inst_name = QtWidgets.QComboBox()
-        self.inst_name.setEditable(True)
-        self.inst_name.setToolTip("Name of the transducer factor in the FPL. Leave empty to keep the one "
-                                  "that is already active on the instrument.")
-        self.inst_read = QtWidgets.QPushButton("Read list from instrument")
-        self.inst_read.clicked.connect(self._inst_read_list)
-        self.inst_msg = QtWidgets.QLabel("")
-        self.inst_row = QtWidgets.QWidget()
-        ir = QtWidgets.QHBoxLayout(self.inst_row)
-        ir.setContentsMargins(0, 0, 0, 0)
-        ir.addWidget(self.inst_name, 1)
-        ir.addWidget(self.inst_read)
-        f2.addRow("Instrument transducer:", self.inst_row)
-        f2.addRow("", self.inst_msg)
-        f2.addRow("CSV name:", self.trans_name)
-        f2.addRow("CSV data:", self.trans_info)
-        r2 = QtWidgets.QHBoxLayout()
-        b = QtWidgets.QPushButton("Import CSV…")
-        b.clicked.connect(self._trans_import)
-        c = QtWidgets.QPushButton("Clear")
-        c.clicked.connect(self._trans_clear)
-        r2.addWidget(b)
-        r2.addWidget(c)
-        r2.addStretch(1)
-        f2.addRow(r2)
-        self.trans_help = QtWidgets.QLabel(
-            "CSV columns: frequency, factor in dB. The factor is added to the analyser reading (dBµV) "
-            "to give dBµV/m. Log-frequency interpolation.")
-        self.trans_help.setWordWrap(True)
-        f2.addRow(self.trans_help)
-        self.trans_widgets = (self.trans_name, self.trans_info, b, c, self.trans_help)
+        g2 = QtWidgets.QGroupBox("Transducers (antenna factor, cable loss, preamp gain … – several at once)")
+        v2 = QtWidgets.QVBoxLayout(g2)
+        self.tr_editor = TransducerEditor(self.fpl, self._freq_range)
+        v2.addWidget(self.tr_editor)
         lay.addWidget(g1)
         lay.addWidget(g2)
         lay.addStretch(1)
@@ -293,50 +256,12 @@ class SettingsDialog(QtWidgets.QDialog):
         self._limit = []
         self._info(self._limit, self.limit_info, "limit line")
 
-    def _trans_import(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import transducer", "", "CSV (*.csv *.txt)")
-        if path:
-            try:
-                self._transducer = import_transducer_csv(path)
-            except Exception as exc:  # noqa: BLE001
-                QtWidgets.QMessageBox.warning(self, "Import transducer", str(exc))
-                return
-            if not self.trans_name.text():
-                self.trans_name.setText(path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
-            self._info(self._transducer, self.trans_info, "transducer")
-
-    def _trans_mode_changed(self):
-        file_mode, inst_mode = self.rb_file.isChecked(), self.rb_inst.isChecked()
-        for w in self.trans_widgets:
-            w.setEnabled(file_mode)
-        self.inst_row.setEnabled(inst_mode)
-        self.inst_msg.setText("The analyser's own transducer decides the unit (dBµV/m); it is switched on "
-                              "when a measurement starts." if inst_mode else "")
-
-    def _inst_read_list(self):
-        if self.fpl is None or not self.fpl.connected:
-            self.inst_msg.setText("Connect to the FPL first (Test → Connect to instrument).")
-            return
-        self.inst_msg.setText("Reading …")
-        th = CallThread(self.fpl.transducer_catalog, self)
-
-        def done(err, names):
-            if err:
-                self.inst_msg.setText("Could not read the list: " + err)
-                return
-            cur = self.inst_name.currentText()
-            self.inst_name.clear()
-            self.inst_name.addItems(names)
-            self.inst_name.setCurrentText(cur)
-            self.inst_msg.setText(f"{len(names)} transducer(s) found in the instrument.")
-        th.done.connect(done)
-        th.finished.connect(th.deleteLater)
-        self._keep = th
-        th.start()
-
-    def _trans_clear(self):
-        self._transducer = []
-        self._info(self._transducer, self.trans_info, "transducer")
+    def _freq_range(self):
+        try:
+            bands = self._bands()
+            return min(x.start_hz for x in bands), max(x.stop_hz for x in bands)
+        except (ValueError, AttributeError):
+            return 30e6, 1e9
 
     def _angle_info(self):
         s = self._tmp_angles()
@@ -365,13 +290,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.search_step.setValue(s.search_step_deg)
         self.search_dwell.setValue(s.search_dwell_s)
         self.limit_name.setText(s.limit_name)
-        self.trans_name.setText(s.transducer_name)
-        {"file": self.rb_file, "instrument": self.rb_inst, "none": self.rb_none}.get(
-            s.transducer_source, self.rb_file).setChecked(True)
-        self.inst_name.setCurrentText(s.instrument_transducer)
-        self._trans_mode_changed()
+        self.tr_editor.set_transducers(s.transducers)
         self._info(self._limit, self.limit_info, "limit line")
-        self._info(self._transducer, self.trans_info, "transducer")
         self.a_start.setValue(s.angle_start_deg)
         self.a_stop.setValue(s.angle_stop_deg)
         self.a_step.setValue(s.angle_step_deg)
@@ -405,10 +325,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s.search_range_deg, s.search_step_deg = self.search_rng.value(), self.search_step.value()
         s.search_dwell_s = self.search_dwell.value()
         s.limit, s.limit_name = copy.deepcopy(self._limit), self.limit_name.text()
-        s.transducer, s.transducer_name = copy.deepcopy(self._transducer), self.trans_name.text()
-        s.transducer_source = ("instrument" if self.rb_inst.isChecked()
-                               else "none" if self.rb_none.isChecked() else "file")
-        s.instrument_transducer = self.inst_name.currentText().strip()
+        s.transducers = self.tr_editor.transducers()
         s.angle_start_deg, s.angle_stop_deg = self.a_start.value(), self.a_stop.value()
         s.angle_step_deg = self.a_step.value()
         s.direction = 1 if self.direction.currentIndex() == 0 else -1

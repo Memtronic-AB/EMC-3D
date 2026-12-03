@@ -74,7 +74,7 @@ def export_pdf(m: Measurement, plot_widget, path: str) -> None:
     <h2>EMC-3D radiated emission report</h2>
     <p>Created: {info.get('created', '')} &nbsp; Software: {info.get('software', '')}<br/>
     Instrument: {info.get('idn', 'n/a')}<br/>
-    Limit line: {s.limit_name or 'none'} &nbsp; Transducer: {info.get('transducer') or s.transducer_name or 'none'}<br/>
+    Limit line: {s.limit_name or 'none'} &nbsp; Transducer: {info.get('transducer') or s.transducer_names()}<br/>
     Frequency range: {lo / 1e6:g}–{hi / 1e6:g} MHz &nbsp; Antenna positions:
     {', '.join(x.label for x in m.sets) or 'none'}</p>
     <p><img src="data:image/png;base64,{img}" width="680"/></p>
