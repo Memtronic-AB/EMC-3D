@@ -66,7 +66,7 @@ The "Edit settings" item shall show a window where settings can be altered. Sett
 
 Settings shall at least include:
 
-- Transducer settings: any number of transducers active at the same time (their factors are added), each either a CSV file applied by the software (optionally limited to a frequency range) or one transducer stored in the instrument
+- Transducer settings: any number of transducers active at the same time (their factors are added), each either a CSV file applied by the software (optionally limited to a frequency range) or transducers stored in the instrument
 - Limit lines (CISPR 11/32, EN 55032, EN 55011, IEC 61326…)
 - Frequency range to test
 - Vertical scale (y-axis range of the plot; unit is always dBµV/m)

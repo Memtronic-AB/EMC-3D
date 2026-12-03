@@ -9,6 +9,8 @@ EMI option on the instrument) and CISPR bandwidths.
 """
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from pyvisa.errors import VisaIOError
 
@@ -17,7 +19,16 @@ from .link import InstrumentError, open_socket
 
 
 # Conversion of the analyser's level unit to dBuV (50 ohm).
-_UNIT_TO_DBUV = {"DBUV": 0.0, "DBM": 107.0, "DBMV": 60.0}
+# DBUV/M: the unit a transducer in dBuV/m leaves behind; with no transducer on, the reading is the
+# receiver level in dBuV under that label.
+_UNIT_TO_DBUV = {"DBUV": 0.0, "DBM": 107.0, "DBMV": 60.0, "DBUV/M": 0.0}
+
+
+def _plain_name(name: str) -> str:
+    """The FPL lists transducers as files ('X.TDF') but selects them by name without the extension
+    (selecting 'X.TDF' is silently ignored and the transducer then cannot be switched on)."""
+    name = name.strip()
+    return name[:-4] if name.upper().endswith(".TDF") else name
 
 
 class FPL:
@@ -85,20 +96,22 @@ class FPL:
             raise InstrumentError(f"FPL reported errors after {context}: {'; '.join(errs)}")
 
     # ---------- configuration ----------
+    last_sweep: tuple[float, float] = (0.0, 0.0)   # (sweep time reported by the FPL, wall-clock s)
+
     def configure(self, settings: Settings) -> None:
         self._settings = settings
         self.write("*CLS")
         self.write("INIT:CONT OFF")
+        self.write("SWE:COUN 1")        # one sweep per INIT (the scan count is done by the software)
         self.write("FORM ASC")
         self.unit_note = ""
-        inst = settings.instrument_transducer()
-        if inst is not None:
-            self._use_instrument_transducer(inst.name)
+        inst = settings.instrument_transducers()
+        if inst:
+            self._use_instrument_transducers([x.name for x in inst])
         else:
             # Only the software applies transducers, so the instrument's own must be off,
             # otherwise it would be counted twice.
-            self.write("CORR:TRAN:STAT OFF")
-            self.errors()
+            self._instrument_transducers_off()
             self.active_transducer = ""
             self._set_unit()
         self.write(f"INP:ATT {settings.attenuation_db:g}")
@@ -110,27 +123,116 @@ class FPL:
         resp = self.query("CORR:TRAN:CAT?", 10)
         names = [p.strip().strip("'\"").strip() for p in resp.split(",")]
         self.check("transducer catalogue")
-        return [n for n in names if n]
+        # The FPL answers like a file listing: used bytes, free bytes, then 'name','size' pairs.
+        return [_plain_name(n) for n in names if n and not n.isdigit()]
 
-    def _use_instrument_transducer(self, name: str) -> None:
-        """Let the FPL apply its own transducer; it then reports dBuV/m, so the level unit is not
-        touched (the instrument refuses a unit change while a transducer is active)."""
+    def _switch_on(self, name: str) -> list[str]:
+        """Switch the selected transducer on, trying a few variants that instruments accept.
+        Returns a description of every failed attempt if none of them worked."""
+        base = name.rsplit(".", 1)[0] if "." in name else name
+        variants = [(name, "CORR:TRAN:STAT ON", False), (name, "CORR:TRAN ON", False),
+                    (name, "CORR:TRAN:STAT ON", True)]
+        if base != name:
+            variants += [(base, "CORR:TRAN:STAT ON", False), (base, "CORR:TRAN:STAT ON", True)]
+        log: list[str] = []
+        for sel, cmd, unit_first in variants:
+            if unit_first:
+                self.write("CALC:UNIT:POW DBUV")
+                self.errors()
+            self.write(f"CORR:TRAN:SEL '{sel}'")
+            errs = self.errors()
+            if not errs:
+                self.write(cmd)
+                errs = self.errors()
+            if not errs:
+                return []
+            log.append(f"[SEL '{sel}'{' after unit dBuV' if unit_first else ''}; {cmd}] {errs[0]}")
+        try:
+            sel_back = self.query("CORR:TRAN:SEL?", 5)
+        except InstrumentError:
+            sel_back = "?"
+        self.errors()
+        return log + [f"selected on the FPL: {sel_back}"]
+
+    def _transducer_on(self) -> bool | None:
+        """State of the selected transducer; None if the instrument does not answer the query
+        (the FPL may not know CORR:TRAN:STAT?, and an unanswered query would only time out)."""
+        for q in ("CORR:TRAN:STAT?", "CORR:TRAN?"):
+            try:
+                return self.query(q, 2).strip().strip("'\"").upper() in ("1", "ON")
+            except InstrumentError:
+                try:
+                    self.errors()
+                except InstrumentError:
+                    pass
+        return None
+
+    def _catalog_text(self) -> str:
+        try:
+            return ", ".join(f"'{n}'" for n in self.transducer_catalog()) or "(none)"
+        except InstrumentError:
+            return "(could not be read)"
+
+    def _instrument_transducers_off(self) -> None:
+        """Switch off every transducer stored in the FPL (not only the selected one)."""
+        try:
+            names = self.transducer_catalog()
+        except InstrumentError:
+            names = []
+            self.errors()
+        for n in names:
+            self.write(f"CORR:TRAN:SEL '{n}'")
+            self.write("CORR:TRAN:STAT OFF")
+        if not names:
+            self.write("CORR:TRAN:STAT OFF")
+        self.errors()
+
+    def _use_instrument_transducers(self, names: list[str]) -> None:
+        """Let the FPL apply one or more of its own transducers; it then reports dBuV/m, so the level
+        unit is not touched (the instrument refuses a unit change while a transducer is active).
+        An empty name (single transducer only) keeps the one that is already active."""
         self.level_offset_db = 0.0
-        if name:
-            self.write(f"CORR:TRAN:SEL '{name}'")
-            self.write("CORR:TRAN:STAT ON")
+        named = [_plain_name(n) for n in names if n]
+        if named and self._settings is not None and self._settings.bands:
+            # Some instruments refuse a transducer whose range does not cover the current span.
+            bands = self._settings.bands
+            self.write(f"FREQ:STAR {min(b.start_hz for b in bands):.0f}")
+            self.write(f"FREQ:STOP {max(b.stop_hz for b in bands):.0f}")
+            self.errors()
+        for n in named:
+            self.write(f"CORR:TRAN:SEL '{n}'")
             errs = self.errors()
             if errs:
-                raise InstrumentError(f"Could not activate the transducer '{name}' in the FPL: "
-                                      f"{'; '.join(errs)}")
-        if self.query("CORR:TRAN:STAT?", 5).strip() not in ("1", "ON"):
-            raise InstrumentError("No transducer is active in the FPL. Activate one on the instrument "
-                                  "or enter its name in Edit settings.")
-        try:
-            self.active_transducer = self.query("CORR:TRAN:SEL?", 5).strip().strip("'\"")
-        except InstrumentError:
-            self.active_transducer = name
-        self.unit_note = f"Using transducer '{self.active_transducer}' stored in the FPL."
+                raise InstrumentError(
+                    f"The FPL does not accept the transducer name '{n}' ({'; '.join(errs)}). "
+                    f"Names in the FPL: {self._catalog_text()}. Use the name exactly as listed "
+                    "(Choose from the FPL list in the transducer editor).")
+            errs = self._switch_on(n)
+            if errs:
+                raise InstrumentError(
+                    f"The transducer '{n}' was found but the FPL would not switch it on: "
+                    f"{'; '.join(errs)}. Check on the instrument that it can be activated "
+                    "(its frequency range must cover the measured span, and the level unit must "
+                    "be compatible).")
+        # Activating one must not have switched off an earlier one: check each of them.
+        for n in named:
+            self.write(f"CORR:TRAN:SEL '{n}'")
+            if self._transducer_on() is False:
+                raise InstrumentError(
+                    f"The FPL did not keep the transducer '{n}' active together with the others "
+                    f"({', '.join(named)}). The instrument may only allow one active transducer at a "
+                    "time; combine them into one transducer, or use a file transducer for the rest.")
+        if not named:
+            if self._transducer_on() is False:
+                raise InstrumentError("No transducer is active in the FPL. Activate one on the instrument "
+                                      "or enter its name in Edit settings.")
+            try:
+                self.active_transducer = self.query("CORR:TRAN:SEL?", 5).strip().strip("'\"")
+            except InstrumentError:
+                self.active_transducer = ""
+        else:
+            self.active_transducer = ", ".join(named)
+        self.unit_note = f"Using transducer(s) '{self.active_transducer}' stored in the FPL."
 
     def _set_unit(self) -> None:
         """Select dBuV. If the instrument refuses (e.g. an active transducer with another unit, or
@@ -157,7 +259,35 @@ class FPL:
 
     def _run_sweep(self, extra_s: float = 0.0) -> None:
         sweep_t = float(self.query("SWE:TIME?", 5))
-        self.query("INIT:IMM;*OPC?", timeout_s=2 * sweep_t + extra_s + 10)
+        t0 = time.monotonic()
+        self.write("INIT:CONT OFF")
+        self.write("*CLS")
+        self.write("INIT:IMM;*OPC")
+        # Poll the operation-complete bit instead of blocking in one long read: a read that
+        # times out would leave the socket in an unknown state, and we can report what the
+        # instrument is doing.
+        limit = max(60.0, 5 * sweep_t + 2 * extra_s + 30.0)
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                if int(float(self.query("*ESR?", 5))) & 1:
+                    self.last_sweep = (sweep_t, time.monotonic() - t0)
+                    return
+            except ValueError:
+                pass
+            if time.monotonic() > deadline:
+                break
+            time.sleep(min(0.2, max(0.02, sweep_t / 20)))
+        errs = []
+        try:
+            errs = self.errors()
+        except InstrumentError:
+            pass
+        raise InstrumentError(
+            f"The FPL did not finish the sweep within {limit:.0f} s (reported sweep time "
+            f"{sweep_t:g} s). Instrument errors: {'; '.join(errs) or 'none'}. Check that the sweep "
+            "is not waiting for a trigger (set trigger source to free run), that the RBW/point "
+            "count give a sensible sweep time, and that no other remote session holds the FPL.")
 
     def _trace(self, n: int) -> np.ndarray:
         txt = self.query(f"TRAC:DATA? TRACE{n}", 30)
@@ -177,8 +307,10 @@ class FPL:
         self.write(f"SWE:POIN {n}")
         self.write("SWE:TIME:AUTO ON")
         self._run_sweep()
+        t1 = time.monotonic()
         peak = self._trace(1) + self.level_offset_db
         avg = self._trace(2) + self.level_offset_db
+        self.last_sweep = (*self.last_sweep, time.monotonic() - t1)
         self.check("sweep")
         freq = np.linspace(band.start_hz, band.stop_hz, len(peak))
         return freq, peak, avg

@@ -178,6 +178,14 @@ class _Server(socketserver.ThreadingTCPServer):
 
 # ------------------------------------------------------------------ FPL
 class SimFPL:
+    @property
+    def trans_on(self) -> bool:
+        return bool(self.trans_active)
+
+    @trans_on.setter
+    def trans_on(self, on: bool) -> None:
+        self.trans_active = {self.trans_name} if on else set()
+
     IDN = "Rohde&Schwarz,FPL1003,SIMULATED,1.00"
 
     def __init__(self, world: SimWorld, sweep_delay: float = 0.005):
@@ -188,8 +196,10 @@ class SimFPL:
         self.reject_dbuv = False   # simulate an instrument that refuses UNIT:POW DBUV (reports dBm)
         self.unit = "DBUV"
         self.transducers = {"AF_TEST": 10.0, "CABLE_X": 3.0}   # name -> factor (dB)
-        self.trans_name = "AF_TEST"
-        self.trans_on = False
+        self.esr = 0
+        self.trans_name = "AF_TEST"          # the selected one
+        self.trans_active: set[str] = set()  # the active ones; their factors add up
+        self.single_transducer = False       # True: activating one switches the others off
         self.errors: list[str] = []
         self.log: list[str] = []
         self.traces: dict[int, np.ndarray] = {1: np.zeros(1), 2: np.zeros(1)}
@@ -214,6 +224,15 @@ class SimFPL:
                 return self.IDN
             if head == "*OPC?":
                 return "1"
+            if head == "*OPC":
+                self.esr |= 1
+                return None
+            if head == "*ESR?":
+                v, self.esr = self.esr, 0
+                return str(v)
+            if head == "*CLS":
+                self.esr = 0
+                return None
             if head == "SYST:ERR?":
                 return self.errors.pop(0) if self.errors else '0,"No error"'
             if head == "CORR:TRAN:CAT?":
@@ -228,10 +247,15 @@ class SimFPL:
             if head == "CORR:TRAN:SEL?":
                 return f"'{self.trans_name}'"
             if head == "CORR:TRAN:STAT":
-                self.trans_on = arg.upper() in ("ON", "1")
+                if arg.upper() in ("ON", "1"):
+                    if self.single_transducer:
+                        self.trans_active.clear()
+                    self.trans_active.add(self.trans_name)
+                else:
+                    self.trans_active.discard(self.trans_name)
                 return None
             if head == "CORR:TRAN:STAT?":
-                return "1" if self.trans_on else "0"
+                return "1" if self.trans_name in self.trans_active else "0"
             if head in ("CALC:UNIT:POW", "UNIT:POW"):
                 if arg.upper() == "DBUV" and (self.reject_dbuv or self.trans_on):
                     self.errors.append(f'-222,"Data out of range;{cmd}"')
@@ -241,7 +265,7 @@ class SimFPL:
             if head in ("CALC:UNIT:POW?", "UNIT:POW?"):
                 return self.unit
             if head in ("*CLS", "*RST", "INIT:CONT", "FORM", "INP:ATT", "ABOR",
-                        "DISP:TRAC:Y:RLEV", "DISP:TRAC1:MODE", "DISP:TRAC2:MODE", "SWE:TIME:AUTO"):
+                        "DISP:TRAC:Y:RLEV", "SWE:COUN", "DISP:TRAC1:MODE", "DISP:TRAC2:MODE", "SWE:TIME:AUTO"):
                 return None
             num = {"FREQ:STAR": "start", "FREQ:STOP": "stop", "FREQ:CENT": "cent",
                    "FREQ:SPAN": "span", "BAND": "rbw", "BAND:VID": "vbw", "SWE:POIN": "points",
@@ -277,7 +301,7 @@ class SimFPL:
         if self.unit == "DBM":
             self.traces = {k: v - 107.0 for k, v in self.traces.items()}
         if self.trans_on:   # the instrument adds its factor and then reports dBuV/m
-            f = self.transducers[self.trans_name]
+            f = sum(self.transducers[n] for n in self.trans_active)
             self.traces = {k: v + f for k, v in self.traces.items()}
 
     def _sweep_dbuv(self) -> None:

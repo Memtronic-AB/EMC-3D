@@ -17,8 +17,9 @@ COLS = ["On", "Name", "Source", "From (MHz)", "To (MHz)", "Data"]
 HELP = ("Several transducers can be active at once and their factors are added, e.g. an antenna, a cable "
         "and a preamplifier. Give a file transducer a frequency range to use different antennas in "
         "different bands (empty = whole range). CSV columns: frequency, factor in dB. The factors are "
-        "added to the analyser reading (dBµV) to give dBµV/m. A transducer stored in the FPL "
-        "(at most one) is applied by the instrument itself; the software adds the others on top.")
+        "added to the analyser reading (dBµV) to give dBµV/m. Transducers stored in the FPL are "
+        "applied by the instrument itself (they are activated one by one and checked); the software "
+        "adds the file transducers on top.")
 
 
 class TransducerEditor(QtWidgets.QWidget):
@@ -186,13 +187,10 @@ class TransducerEditor(QtWidgets.QWidget):
             self.changed.emit()
 
     def add_instrument(self) -> None:
-        if any(t.source == "instrument" for t in self._items):
-            self.msg.setText("Only one transducer stored in the FPL can be used. Edit or remove the existing one.")
-            return
         self._items.append(Transducer(name="", source="instrument"))
         self._render()
         self.table.selectRow(len(self._items) - 1)
-        self.msg.setText("Enter the name of the transducer in the FPL, or leave it empty to keep the active one.")
+        self.msg.setText("Enter the name of the transducer in the FPL (or pick it from the FPL list). An empty name ""keeps the one that is active, which only works for a single FPL transducer.")
         self.changed.emit()
 
     def replace_data(self) -> None:

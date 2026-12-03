@@ -36,8 +36,9 @@ class Transducer:
     """One correction factor. Several can be active at once; their factors (dB) are summed.
 
     source "file":       factors from a CSV table, added by this software.
-    source "instrument": a transducer stored in the FPL, applied by the analyser itself (at most
-                         one; an empty name keeps the one already active on the instrument).
+    source "instrument": a transducer stored in the FPL, applied by the analyser itself (any
+                         number; an empty name, allowed for a single one, keeps the one already
+                         active on the instrument).
     The frequency range limits where a file transducer applies (0 = unlimited), e.g. one antenna
     for 30-200 MHz and another for 200-1000 MHz, plus a cable that applies everywhere.
     """
@@ -125,12 +126,12 @@ class Settings:
             total = np.zeros(np.shape(f_hz))
         return total
 
-    def instrument_transducer(self) -> Transducer | None:
-        """The enabled transducer that the FPL itself applies, if any."""
-        return next((t for t in self.transducers if t.enabled and t.source == "instrument"), None)
+    def instrument_transducers(self) -> list[Transducer]:
+        """The enabled transducers that the FPL itself applies (any number)."""
+        return [t for t in self.transducers if t.enabled and t.source == "instrument"]
 
     def transducer_names(self, active_instrument: str = "") -> str:
-        names = [(active_instrument or t.name or "instrument") if t.source == "instrument" else t.name
+        names = [(t.name or active_instrument or "instrument") if t.source == "instrument" else t.name
                  for t in self.transducers if t.enabled]
         return ", ".join(names) if names else "none"
 
@@ -162,8 +163,9 @@ class Settings:
             errs.append("Select at least one polarisation and one antenna height.")
         if self.scans_per_position < 1:
             errs.append("Number of scans per position must be >= 1.")
-        if sum(1 for t in self.transducers if t.enabled and t.source == "instrument") > 1:
-            errs.append("Only one transducer stored in the instrument can be used at a time.")
+        inst = self.instrument_transducers()
+        if len(inst) > 1 and any(not t.name for t in inst):
+            errs.append("When several transducers stored in the FPL are used, each one needs a name.")
         for t in self.transducers:
             if t.enabled and t.source == "file" and not t.points:
                 errs.append(f"Transducer '{t.name}' has no data. Import a CSV file or disable it.")

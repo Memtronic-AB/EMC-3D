@@ -117,8 +117,12 @@ class PreScan(_Base):
             pk = av = None
             for i in range(self.s.scans_per_position):
                 self._check()
+                info = ""
+                if len(self.fpl.last_sweep) == 3:
+                    st, wall, xfer = self.fpl.last_sweep
+                    info = f"  [last: FPL sweep time {st:.2f} s, sweep took {wall:.1f} s, trace transfer {xfer:.1f} s]"
                 self.cb.on_progress(f"{label}  band {band.start_hz / 1e6:g}-{band.stop_hz / 1e6:g} MHz,"
-                                    f" scan {i + 1}/{self.s.scans_per_position}")
+                                    f" {band.n_points()} points, scan {i + 1}/{self.s.scans_per_position}{info}")
                 f, p, a = self.fpl.sweep(band)
                 pk = p if pk is None else np.maximum(pk, p)
                 av = a if av is None else np.maximum(av, a)

@@ -160,7 +160,7 @@ def test_instrument_transducer_keep_active_and_missing(lab, fpl, settings):
     fpl.configure(settings)                # keeps whatever is active
     assert fpl.active_transducer == "AF_TEST"
     settings.transducers = [Transducer("NOPE", "instrument")]
-    with pytest.raises(InstrumentError, match="Could not activate"):
+    with pytest.raises(InstrumentError, match="does not accept the transducer name"):
         fpl.configure(settings)
 
 
@@ -186,7 +186,8 @@ def test_several_transducers_are_summed_with_frequency_ranges():
     f = np.array([100e6, 500e6])
     assert s.transducer_factor(f) == pytest.approx([12.0, 22.0])
     assert s.transducer_factor(np.array([1e6, 2e6])) == pytest.approx([2.0, 2.0])
-    assert s.transducer_names("AF_REAL") == "Biconical, Logper, Cable, AF_REAL"
+    assert s.transducer_names("AF_REAL") == "Biconical, Logper, Cable, Preamp"
+    assert Settings(transducers=[Transducer("", "instrument")]).transducer_names("AF_REAL") == "AF_REAL"
 
 
 def test_software_and_instrument_transducers_combine(lab, fpl, board, settings):
@@ -202,10 +203,12 @@ def test_software_and_instrument_transducers_combine(lab, fpl, board, settings):
 
 def test_transducer_validation():
     from emc3d.core.settings import Settings
-    s = Settings(transducers=[Transducer("A", "instrument"), Transducer("B", "instrument"),
+    s = Settings(transducers=[Transducer("A", "instrument"), Transducer("", "instrument"),
                               Transducer("C", "file"), Transducer("D", "file", [[1e6, 1.0]], 5e6, 2e6)])
     errs = " ".join(s.validate())
-    assert "Only one transducer" in errs and "'C' has no data" in errs and "'D'" in errs
+    assert "each one needs a name" in errs and "'C' has no data" in errs and "'D'" in errs
+    ok = Settings(transducers=[Transducer("A", "instrument"), Transducer("B", "instrument")])
+    assert ok.validate() == []
 
 
 def test_old_settings_files_are_migrated():
@@ -220,3 +223,31 @@ def test_old_settings_files_are_migrated():
     assert (t.source, t.name) == ("instrument", "AF1")
     old.update(transducer_source="none")
     assert Settings.from_dict(old).transducers == []
+
+
+def test_several_fpl_transducers_are_active_together(lab, fpl, board, settings):
+    settings.transducers = [Transducer("AF_TEST", "instrument"),      # +10 dB in the FPL
+                            Transducer("CABLE_X", "instrument"),      # +3 dB in the FPL
+                            Transducer("Preamp", "file", [[1e6, -2.0], [10e9, -2.0]])]   # -2 dB in the software
+    settings.angle_stop_deg = 40.0
+    m = Measurement(settings)
+    PreScan(settings, fpl, board, Callbacks()).run(m)
+    assert lab.fpl.trans_active == {"AF_TEST", "CABLE_X"}
+    assert not any(c.startswith(("UNIT:POW", "CALC:UNIT:POW")) and "?" not in c for c in lab.fpl.log)
+    mk = m.marker_at(44e6, 46e6)           # 38 dBuV emitter + 10 + 3 - 2
+    assert 46 < mk.peak_dbuvm < 51
+    assert m.info["transducer"] == "AF_TEST, CABLE_X, Preamp"
+
+
+def test_instrument_that_allows_only_one_transducer_gives_a_clear_error(lab, fpl, settings):
+    lab.fpl.single_transducer = True
+    settings.transducers = [Transducer("AF_TEST", "instrument"), Transducer("CABLE_X", "instrument")]
+    with pytest.raises(InstrumentError, match="did not keep the transducer 'AF_TEST'"):
+        fpl.configure(settings)
+
+
+def test_software_mode_switches_all_fpl_transducers_off(lab, fpl, settings):
+    lab.fpl.trans_active = {"AF_TEST", "CABLE_X"}
+    settings.transducers = []
+    fpl.configure(settings)                # must not raise (a unit change is refused while one is active)
+    assert lab.fpl.trans_active == set()

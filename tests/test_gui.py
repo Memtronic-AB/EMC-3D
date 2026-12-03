@@ -139,8 +139,12 @@ def test_transducer_editor_in_settings_dialog(win):
     out = d.collect().transducers
     assert [t.enabled for t in out] == [True, False, True]
     assert out[0].f_start_hz == 100e6 and out[2].source == "instrument" and out[2].name == "AF_TEST"
-    ed.add_instrument()                                              # a second FPL one is refused
-    assert len(ed.transducers()) == 3 and "Only one" in ed.msg.text()
+    ed.add_instrument()                                              # a second FPL one is allowed
+    ed.table.item(3, 1).setText("CABLE_X")
+    assert len(ed.transducers()) == 4
+    assert [t.name for t in d.collect().transducers if t.source == "instrument"] == ["AF_TEST", "CABLE_X"]
+    ed.table.selectRow(3)
+    ed.remove()
     ed.table.selectRow(0)
     ed.remove()
     assert len(d.collect().transducers) == 2

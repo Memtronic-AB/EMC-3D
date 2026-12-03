@@ -83,10 +83,10 @@ python3 rpi_bridge.py --serial /dev/ttyACM0 --port 5555
 * Levels are shown in dBµV/m. **Transducers** (Edit settings → Limits and transducer): any number
   can be active at once and their factors (dB) are added, e.g. antenna + cable + preamp. *File*
   transducers come from a CSV and are added by this software; give one a frequency range to use
-  different antennas in different bands (see `examples/transducer_*_EXAMPLE.csv`). One transducer
-  stored in the FPL can be used as well (choose it by name, or leave the name empty to keep the active
-  one): the FPL applies it and then reports dBµV/m itself, and the software adds the file transducers
-  on top. Without an FPL transducer the instrument's own is switched off so nothing is counted twice.
+  different antennas in different bands (see `examples/transducer_*_EXAMPLE.csv`). Transducers
+  stored in the FPL can be used as well, any number (choose them by name, or leave a single name empty
+  to keep the active one): they are activated one by one and each is checked, the FPL applies them and
+  then reports dBµV/m itself, and the software adds the file transducers on top. Without an FPL transducer the instrument's own is switched off so nothing is counted twice.
   The total of the file transducers is previewed in the dialog. Older settings files are converted.
 * Measurement files can be large (points × angles × antenna positions × 2 traces).
 * Parts of this software were drafted with the assistance of an AI tool (Claude).
